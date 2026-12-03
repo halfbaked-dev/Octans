@@ -3122,6 +3122,40 @@ int octans_proto_parse_beitong_kp40(const uint8_t *buf, size_t len, octans_proto
     return 1;
 }
 
+/* Xiaomi Wireless Mouse 4 Pro (official web driver d.mihub.fun, "Xiaomi G-HUB Beta"):
+ * Feature Report 0x05, 63B payload, request [0]=0 (2717:5110) / 1 (2717:5111), [1]=0x16.
+ * Reply: 0x16 marker, chargeState two bytes later, battery 0..100 one byte after that.
+ * The marker is located rather than hard-coded so both raw payloads (marker at [2]) and
+ * Octans buffers with a leading Report ID (marker at [3]) parse identically. */
+void octans_proto_build_xiaomi(uint8_t prefix, uint8_t out64[64]) {
+    if (!out64) return;
+    memset(out64, 0, 64u);
+    out64[0] = 0x05u;      /* Feature Report ID */
+    out64[1] = prefix;     /* 0 = 2717:5110, 1 = 2717:5111 */
+    out64[2] = 0x16u;      /* getBatteryInfo */
+}
+
+int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_reading_t *out) {
+    if (!buf || !out || len < 6u) return 0;
+    size_t i = 0;
+    for (; i < 4u && (i + 3u) < len; ++i) {
+        if (buf[i] == 0x16u) break;
+    }
+    if (i >= 4u || (i + 3u) >= len) return 0;
+    uint8_t chg = buf[i + 2u];
+    uint8_t lvl = buf[i + 3u];
+    if (lvl > 100u || chg > 3u) return 0;
+    out->battery_percent = (int8_t)lvl;
+    out->is_estimated = 0;
+    if (chg == 0u) {
+        out->power_state = OCTANS_PWR_DISCHARGING;
+    } else {
+        out->power_state = (lvl >= 100u) ? OCTANS_PWR_FULL : OCTANS_PWR_CHARGING;
+    }
+    out->valid = 1;
+    return 1;
+}
+
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len) {
     if (!out_buf || len < 4u) return;
     memset(out_buf, 0, len);
@@ -4220,6 +4254,9 @@ int octans_proto_parse_indep(const uint8_t *buf,
     case VAR_INDEP_BEITONG_KP40:
         return octans_proto_parse_beitong_kp40(buf, len, out);
 
+    case VAR_INDEP_XIAOMI_M002:
+        return octans_proto_parse_xiaomi(buf, len, out);
+
     case VAR_INDEP_SKULLCANDY_RACE:
         return octans_proto_parse_skullcandy(buf, len, out);
 
@@ -4326,6 +4363,8 @@ int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *
     /* EWEADN yuandaxin: the 0x04 push needs an Input report; the Feature-only trigger sibling is
      * located by the runner, and the system-exclusive mouse/keyboard collections are rejected there. */
     if (e->variant == VAR_INDEP_EWEADN_YDX && info->input_len < 6u) return 0;
+    /* Xiaomi M002 answers only on its 63B Feature collection; ignore the mouse/keyboard siblings. */
+    if (e->variant == VAR_INDEP_XIAOMI_M002 && info->feature_len < 6u) return 0;
     if (e->variant == VAR_INDEP_FLYDIGI_V1 &&
         (info->usage_page < 0xFF00u || info->pid < 0x2410u || info->pid > 0x2415u ||
          wstr_contains_ascii_nocase(info->path, "&col02"))) {
@@ -6595,6 +6634,16 @@ static int run_feature_or_output_live(const proto_entry_t *e,
             size_t flen = dev.feature_len <= sizeof(resp) ? dev.feature_len : 8u;
             int n = octans_hid_get_feature(&dev, 0x06u, resp, flen);
             if (n >= 6 && resp[0] == 0x06u && resp[5] >= 1u && resp[5] <= 100u) ok = set_ok_batt(out, resp[5]);
+        } else if (e->variant == VAR_INDEP_XIAOMI_M002 && dev.feature_len >= 6u) {
+            uint8_t xm[64];
+            size_t flen = dev.feature_len <= sizeof(xm) ? dev.feature_len : 64u;
+            uint8_t prefix = (octans_dec16(e->pid, 2u) == 0x5111u) ? 1u : 0u;
+            octans_proto_build_xiaomi(prefix, xm);
+            if (octans_hid_set_feature(&dev, xm, flen) == 0) {
+                Sleep(80);
+                int n = octans_hid_get_feature(&dev, 0x05u, xm, flen);
+                if (n >= 6 && octans_proto_parse_xiaomi(xm, (size_t)n, out)) ok = 1;
+            }
         } else if (e->variant == VAR_INDEP_CROCIRIS_X7 && dev.output_len >= 64u && dev.can_read) {
             size_t olen = dev.output_len <= sizeof(req) ? dev.output_len : 65u;
             size_t off = (olen >= 65u) ? 1u : 0u;

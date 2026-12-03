@@ -207,7 +207,8 @@ typedef enum octans_proto_variant {
     VAR_INDEP_AULA_SC900,
     VAR_INDEP_RAWM_JSON,
     VAR_INDEP_DELUX_M618,
-    VAR_INDEP_BYCOMBO_G5MS
+    VAR_INDEP_BYCOMBO_G5MS,
+    VAR_INDEP_XIAOMI_M002
 } octans_proto_variant_t;
 
 enum {
@@ -2132,6 +2133,15 @@ const proto_entry_t g_protocols[] = {
     OCTANS_PROTO("EWEADN", "EWEADN A5 / Pro / Ultra", 0x258A, 0x0136, 0xFF02, 0x0002, -1,
      OCTANS_DEV_MOUSE, OCTANS_CONN_WIRED, FAM_INDEP, VAR_INDEP_BYCOMBO_G5MS,
      TX_FEATURE, 0x09, 520, 0x09, CURVE_NONE, PROTO_F_WIRED),
+    /* Xiaomi Wireless Mouse 4 Pro (XMWXMS04PYM), official web driver d.mihub.fun ("Xiaomi G-HUB Beta"):
+     * filters 2717:5110 / 2717:5111 on UP=0xFFEF, Feature Report 0x05 (63B payload), request [0]=0 (5110)
+     * or 1 (5111), [1]=0x16; reply carries 0x16 at [2], chargeState at [4], battery 0..100 at [5]. */
+    OCTANS_PROTO("Xiaomi", "Xiaomi Wireless Mouse 4 Pro", 0x2717, 0x5110, 0xFFEF, 0x0000, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_DONGLE_24G, FAM_INDEP, VAR_INDEP_XIAOMI_M002,
+     TX_FEATURE, 0x05, 64, 0x16, CURVE_NONE, PROTO_F_NONE),
+    OCTANS_PROTO("Xiaomi", "Xiaomi Wireless Mouse 4 Pro (BT)", 0x2717, 0x5111, 0xFFEF, 0x0000, -1,
+     OCTANS_DEV_MOUSE, OCTANS_CONN_BLUETOOTH, FAM_INDEP, VAR_INDEP_XIAOMI_M002,
+     TX_FEATURE, 0x05, 64, 0x16, CURVE_NONE, PROTO_F_NONE),
     /* RK V4.6 (RK R65, RK987, 195 PIDs) & KZZI V2.6 / Bytech 258A Wireless (20B) & Wired (520B) */
     OCTANS_PROTO("Royal Kludge/KZZI", "RK/KZZI 2.4G Keyboard", 0x258A, 0xFFFF, 0xFF02, 0x0002, -1,
      OCTANS_DEV_KEYBOARD, OCTANS_CONN_DONGLE_24G, FAM_KEYBOARD, VAR_KB_MCHOSE_BY,

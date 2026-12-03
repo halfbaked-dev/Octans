@@ -181,6 +181,8 @@ void octans_proto_build_edifier_kbm(uint8_t out64[64]);
 int octans_proto_parse_edifier_kbm(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 
 int octans_proto_parse_beitong_kp40(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_xiaomi(uint8_t prefix, uint8_t out64[64]);
+int octans_proto_parse_xiaomi(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
 void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len);
 int octans_proto_parse_finalmouse(const uint8_t *buf, size_t len, uint8_t expected_cmd, octans_proto_reading_t *out);
 void octans_proto_build_jabra(uint8_t seq, uint8_t cls, uint8_t op, uint8_t out64[64]);

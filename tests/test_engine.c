@@ -4780,6 +4780,109 @@ static void test_v1228_issues_batch(void) {
     ASSERT_EQ_INT(OCTANS_PWR_CHARGING, views[0].power_state);
 }
 
+/* 2026-12-03 hardware audit: devices that expose no battery/link channel must never be
+ * claimed by a neighbouring wildcard row (UGREEN 2B89:0043 vendor collection FFB5:0001,
+ * Beitong A1N3 XInput dongle 045E:028E). Also pins the live LEOBOG Hi8 SE 2.4G frame. */
+static void test_v1230_no_channel_and_leobog_live(void) {
+    octans_proto_reading_t r;
+
+    /* UGREEN MU008 receiver: FFB5:0001 8B IN/OUT is the only vendor collection and it is
+     * silent (20 s passive listen, 0 frames) -> must not match any protocol entry. */
+    ASSERT_EQ_INT(-1, first_matching_variant(0x2B89u, 0x0043u, 0xFFB5u, 0x0001u, 1));
+    ASSERT_EQ_INT(-1, first_matching_variant(0x2B89u, 0x0043u, 0x0001u, 0x0006u, 0));
+
+    /* Beitong A1N3 dongle enumerates as XInput 045E:028E (BatteryType=WIRED, no percentage).
+     * It has no 0xFFA0 vendor collection, so the Flydigi 045E wildcard must not claim it. */
+    ASSERT_EQ_INT(-1, first_matching_variant(0x045Eu, 0x028Eu, 0x0001u, 0x0005u, -1));
+
+    /* LEOBOG Hi8 SE: wired 258A:010C (520B Feature) and 2.4G 3554:FA09 (20B 13 4A) both
+     * resolve to the same BY variant, so one card covers both connection modes. */
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant(0x258Au, 0x010Cu, 0xFF00u, 0x0001u, 1));
+    ASSERT_EQ_INT((int)VAR_KB_MCHOSE_BY, first_matching_variant(0x3554u, 0xFA09u, 0xFF02u, 0x0002u, 1));
+
+    /* Live capture (2026-12-03, Hi8 SE on 2.4G): 13 4A 01 00 02 64 11 ... D5 -> 100% FULL. */
+    uint8_t live[20] = {0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x11,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xD5};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(live, sizeof(live), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Same level with the charging nibble cleared must read as discharging, not FULL. */
+    live[6] = 0x01u;
+    live[19] = 0xD5u - 0x10u;
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_mchose_by(live, sizeof(live), 0, &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+}
+
+/* Xiaomi Wireless Mouse 4 Pro (XMWXMS04PYM): protocol recovered from the official web driver
+ * d.mihub.fun ("Xiaomi G-HUB Beta") — 2717:5110/5111 on UP=0xFFEF, Feature Report 0x05. */
+static int match_with_feature_len(uint16_t vid, uint16_t pid, uint16_t up, uint16_t u, uint16_t feat) {
+    octans_hid_info_t info;
+    memset(&info, 0, sizeof(info));
+    info.vid = vid;
+    info.pid = pid;
+    info.usage_page = up;
+    info.usage = u;
+    info.feature_len = feat;
+    info.interface_num = -1;
+    for (size_t i = 0; i < g_protocols_count; ++i) {
+        if (octans_proto_matches_iface(&g_protocols[i], &info)) return (int)g_protocols[i].variant;
+    }
+    return -1;
+}
+
+static void test_v1230_xiaomi_m002(void) {
+    octans_proto_reading_t r;
+    uint8_t frame[64];
+
+    /* Exact 2.4G PID matches; the Feature-less siblings must be rejected by the length guard. */
+    ASSERT_EQ_INT((int)VAR_INDEP_XIAOMI_M002, match_with_feature_len(0x2717u, 0x5110u, 0xFFEFu, 0x0000u, 64u));
+    ASSERT_EQ_INT((int)VAR_INDEP_XIAOMI_M002, match_with_feature_len(0x2717u, 0x5111u, 0xFFEFu, 0x0000u, 63u));
+    ASSERT_EQ_INT(-1, match_with_feature_len(0x2717u, 0x5110u, 0xFFEFu, 0x0000u, 0u));
+    ASSERT_EQ_INT(-1, match_with_feature_len(0x2717u, 0x5110u, 0x0001u, 0x0002u, 64u));
+
+    /* Builder: Report ID 0x05, prefix 0 for 5110 / 1 for 5111, command 0x16, rest zero. */
+    octans_proto_build_xiaomi(0u, frame);
+    ASSERT_EQ_INT(0x05, frame[0]);
+    ASSERT_EQ_INT(0x00, frame[1]);
+    ASSERT_EQ_INT(0x16, frame[2]);
+    ASSERT_EQ_INT(0, frame[63]);
+    octans_proto_build_xiaomi(1u, frame);
+    ASSERT_EQ_INT(0x01, frame[1]);
+
+    /* Raw web-driver payload: marker at [2], chargeState [4], battery [5]; 87% charging. */
+    const uint8_t charging[8] = {0x00, 0x00, 0x16, 0x00, 0x01, 0x57, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi(charging, sizeof(charging), &r));
+    ASSERT_EQ_INT(87, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_CHARGING, r.power_state);
+
+    /* Octans buffer with leading Report ID: marker shifts to [3], battery to [6]. */
+    const uint8_t with_rid[8] = {0x05, 0x00, 0x00, 0x16, 0x00, 0x00, 0x57, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi(with_rid, sizeof(with_rid), &r));
+    ASSERT_EQ_INT(87, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_DISCHARGING, r.power_state);
+
+    /* Full while charging. */
+    const uint8_t full[8] = {0x00, 0x00, 0x16, 0x00, 0x01, 0x64, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(1, octans_proto_parse_xiaomi(full, sizeof(full), &r));
+    ASSERT_EQ_INT(100, r.battery_percent);
+    ASSERT_EQ_INT(OCTANS_PWR_FULL, r.power_state);
+
+    /* Out-of-range level and a missing marker are rejected. */
+    const uint8_t bad[8] = {0x00, 0x00, 0x16, 0x00, 0x01, 0x65, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi(bad, sizeof(bad), &r));
+    const uint8_t nomark[8] = {0x00, 0x00, 0x00, 0x00, 0x01, 0x57, 0x00, 0x00};
+    octans_reading_init(&r);
+    ASSERT_EQ_INT(0, octans_proto_parse_xiaomi(nomark, sizeof(nomark), &r));
+}
+
 int main(void) {
     test_checksums_and_curves();
     test_hidpp();
@@ -4825,6 +4928,8 @@ int main(void) {
     test_v1226_aj199_eweadn_a5_and_audit();
     test_logitech_pro_x_superlight();
     test_v1228_issues_batch();
+    test_v1230_no_channel_and_leobog_live();
+    test_v1230_xiaomi_m002();
 
     printf("test_engine: %d/%d assertions passed\n",
            g_tests_run - g_tests_failed, g_tests_run);
